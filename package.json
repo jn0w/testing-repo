@@ -1,0 +1,10 @@
+{
+  "name": "testing-repo",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "lint": "node --check build.mjs && node --check site.test.mjs",
+    "test": "node --test site.test.mjs",
+    "build": "node build.mjs"
+  }
+}

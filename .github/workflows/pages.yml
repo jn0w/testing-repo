@@ -1,0 +1,79 @@
+name: Pages release or rollback
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful main push CI run ID to restore
+        type: string
+        required: true
+
+permissions: {}
+concurrency:
+  group: production-pages
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify the selected production run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .repository.full_name == $repo and .path == ".github/workflows/ci.yml" and
+            .event == "push" and .head_branch == "main" and .conclusion == "success"
+          ' run.json || { echo "::error::Choose a successful main CI push."; exit 1; }
+          echo "attempt=$(jq -r .run_attempt run.json)" >> "$GITHUB_OUTPUT"
+          jq -r '"Restoring " + .head_sha + " from " + .html_url' run.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: site-${{ steps.source.outputs.attempt }}
+          path: restored
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-${{ github.run_attempt }}
+          path: restored/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: restore
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.restore.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && needs.restore.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.release.outputs.page_url }}
+    steps:
+      - name: Reject a superseded main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          test "$current" = "$GITHUB_SHA" || { echo "::error::main has moved."; exit 1; }
+      - name: Deploy the tested site
+        id: release
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: site-${{ github.run_attempt }}
