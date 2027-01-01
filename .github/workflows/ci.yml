@@ -1,0 +1,54 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [dev, main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the promotion path
+        run: python3 .ci/policy.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  gate:
+    name: ${{ github.event_name == 'pull_request' && format('CI gate ({0})', github.base_ref) || 'CI push' }}
+    needs: [policy, checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every dependency to succeed
+        env:
+          POLICY: ${{ needs.policy.result }}
+          CHECKS: ${{ needs.checks.result }}
+        run: |
+          echo "policy=$POLICY checks=$CHECKS"
+          test "$POLICY" = success && test "$CHECKS" = success
+
+  publish:
+    needs: gate
+    if: github.event_name == 'push' && !github.event.deleted && github.ref == 'refs/heads/main' && needs.gate.result == 'success'
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
